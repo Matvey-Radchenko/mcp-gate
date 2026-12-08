@@ -221,6 +221,87 @@ fn probe_detects_drift_without_replacing_catalog(
 #[allow(dead_code, reason = "Shared temporary installation fixture")]
 mod migration_fixture;
 
+#[allow(
+    dead_code,
+    reason = "This installer test only needs the shared MCP session client"
+)]
+mod support;
+
+#[tokio::test]
+#[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
+async fn explicit_refresh_recovers_catalog_drift_with_the_same_gateway_binary() {
+    let fixture = migration_fixture::Installation::new();
+    let version_file = fixture.project.join("backend-version");
+    fs::write(&version_file, "mock-1").unwrap();
+    let key = mcp_gate::clients::claude_project_key(&fixture.project).unwrap();
+    let mut settings: serde_json::Value = serde_json::from_slice(&fixture.original).unwrap();
+    settings["projects"][key]["mcpServers"]["fixture"]["env"]["MOCK_VERSION_FILE"] =
+        json!(version_file);
+    fs::write(&fixture.settings, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    fixture.run("setup");
+    let registry = store::load(&fixture.root).unwrap();
+    let record = &registry.gateways[0];
+    let config = mcp_gate::config::Config::load(&record.config()).unwrap();
+    let catalog = fs::read(&config.catalog_file).unwrap();
+    let client = fs::read(&fixture.settings).unwrap();
+    let token = config.token().unwrap();
+    let base = format!("http://{}", config.listen);
+
+    fs::write(&version_file, "mock-2").unwrap();
+    let blocked = support::Session::authenticated(&base, false, &token).await;
+    let failure = blocked.call("state", json!({})).await;
+    assert!(support::content(&failure).contains("Backend catalog changed"));
+
+    let run = |args: &[&str]| {
+        let output = fixture.command("setup").args(args).output().unwrap();
+        migration_fixture::Installation::check(&output);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let preview = run(&["--refresh-catalog", "--dry-run"]);
+    assert_eq!(preview["plan"]["managed"][0]["refresh_catalog"], true);
+    let pending = run(&["--refresh-catalog"]);
+    assert!(pending["updates"][0].as_str().unwrap().contains("pending"));
+    assert_eq!(fs::read(&config.catalog_file).unwrap(), catalog);
+    blocked.close().await;
+
+    let result = run(&["--refresh-catalog"]);
+    assert!(
+        result["updates"][0]
+            .as_str()
+            .unwrap()
+            .contains("catalog refreshed")
+    );
+    let updated = mcp_gate::config::Config::load(&record.config()).unwrap();
+    assert_eq!(updated.backend.version, "mock-2");
+    assert_eq!(updated.listen, config.listen);
+    assert!(updated.token().unwrap() == token);
+    assert_eq!(fs::read(&fixture.settings).unwrap(), client);
+    let fresh = support::Session::authenticated(&base, false, &token).await;
+    assert!(support::mock_value(&fresh.call("state", json!({})).await)["pid"].is_u64());
+    fresh.close().await;
+
+    let approved_catalog = fs::read(&config.catalog_file).unwrap();
+    fs::write(&version_file, "mock-3").unwrap();
+    let failed = fixture
+        .command("setup")
+        .arg("--refresh-catalog")
+        .env("MCP_GATE_TEST_FAIL", "upgrade-ready")
+        .output()
+        .unwrap();
+    migration_fixture::Installation::check(&failed);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("upgrade-ready"));
+    assert_eq!(fs::read(&config.catalog_file).unwrap(), approved_catalog);
+    let recovered = runtime::health(record).await.unwrap();
+    assert_eq!(recovered["backend_version"], "mock-2");
+}
+
 #[tokio::test]
 #[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
 async fn adopted_gateway_runs_from_managed_store_without_client_changes() {

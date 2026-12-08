@@ -27,7 +27,9 @@ pub fn diagnostic(h: &Value) -> Option<String> {
         Some("handler_dropped") => "request handler ended before completion",
         Some("transport_closed") => "backend connection closed",
         Some("startup_failed") => "backend initialization failed",
-        Some("catalog_changed") => "backend catalog changed; rerun setup with review",
+        Some("catalog_changed") => {
+            "backend catalog changed; review it with setup --refresh-catalog"
+        }
         _ => "failure reason unavailable in this gateway version",
     };
     match h["runtime"]["shared_state"].as_str() {

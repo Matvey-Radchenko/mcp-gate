@@ -35,7 +35,7 @@ async fn main() -> std::process::ExitCode {
     apply_json(&mut action, cli.json);
     let management = matches!(
         action,
-        Action::Setup(_)
+        Action::Setup { .. }
             | Action::Remove { .. }
             | Action::Adopt { .. }
             | Action::Status(_)
@@ -54,7 +54,7 @@ async fn main() -> std::process::ExitCode {
         .with_target(false)
         .init();
     let json = match &action {
-        Action::Setup(options) | Action::Remove { options, .. } => options.json,
+        Action::Setup { options, .. } | Action::Remove { options, .. } => options.json,
         Action::Status(options) => options.json,
         Action::Idle(options) => options.json,
         Action::Share(options) | Action::Isolate(options) => options.json,
@@ -107,7 +107,10 @@ async fn dispatch(action: Action) -> Result<()> {
             );
         }
         Action::Connect { name, config } => connect::run(&name, config).await?,
-        Action::Setup(options) => manage::setup(options).await?,
+        Action::Setup {
+            options,
+            refresh_catalog,
+        } => manage::setup(options, refresh_catalog).await?,
         Action::Remove { options, all, name } => manage::remove(options, all, name).await?,
         Action::Adopt {
             name,

@@ -18,7 +18,13 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Action {
     /// Connect installed MCP servers through local gateways.
-    Setup(manage::Selection),
+    Setup {
+        #[command(flatten)]
+        options: manage::Selection,
+        /// Rediscover and review the catalog of selected managed gateways.
+        #[arg(long)]
+        refresh_catalog: bool,
+    },
     /// Show or set a gateway's backend idle timeout; takes effect after restart.
     Idle(manage::Idle),
     /// Review advice and save shared ownership for a managed stdio gateway.
@@ -137,7 +143,7 @@ fn format_version(version: &str, commit: Option<&str>) -> String {
 
 pub(crate) fn apply_json(action: &mut Action, json: bool) {
     match action {
-        Action::Setup(options) | Action::Remove { options, .. } => options.json = json,
+        Action::Setup { options, .. } | Action::Remove { options, .. } => options.json = json,
         Action::Status(options) => options.json = json,
         Action::Idle(options) => options.json = json,
         Action::Share(options) | Action::Isolate(options) => options.json = json,

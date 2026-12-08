@@ -89,6 +89,7 @@ pub(super) async fn apply(
     old: &Record,
     target: &Path,
     hash: &str,
+    options: &Selection,
 ) -> Result<Option<(String, bool)>> {
     let legacy_record = outside_store(root, &old.binary);
     let unbound = old.bindings.is_empty();
@@ -102,7 +103,7 @@ pub(super) async fn apply(
         return Ok(None);
     };
     let state = binary_state(root, old, target, hash, Some(&snapshot.binary));
-    if state == BinaryState::Current {
+    if state == BinaryState::Current && !options.refresh_catalog {
         if unbound {
             return Ok(Some((
                 format!(
@@ -118,7 +119,8 @@ pub(super) async fn apply(
     let config = crate::config::Config::load(&old.config())?;
     // Keep catalog discovery and review in the established upgrade path
     // for a bound gateway with a backend that has changed.
-    if !legacy
+    if !options.refresh_catalog
+        && !legacy
         && (snapshot.binary == target
             || crate::catalog::Catalog::load(&config.catalog_file, &config.backend).is_err())
     {
@@ -140,7 +142,7 @@ pub(super) async fn apply(
         migration: Some(change),
     };
     journal.save(&path)?;
-    if !swap(&mut journal, &path, old, &new).await? {
+    if !swap(&mut journal, &path, old, &new, config, options).await? {
         let action = if legacy { "migration" } else { "update" };
         return Ok(Some((
             format!(
@@ -154,7 +156,12 @@ pub(super) async fn apply(
     if let Err(error) = commit_registry(&mut journal, &path, root, registry) {
         return Err(restore_error(&mut journal, &path, error).await?);
     }
-    let message = if legacy {
+    let message = if options.refresh_catalog {
+        format!(
+            "{}: backend catalog refreshed; endpoint and credentials preserved",
+            old.id
+        )
+    } else if legacy {
         let clients = if unbound {
             "; no saved bindings"
         } else {
@@ -170,7 +177,7 @@ pub(super) async fn apply(
             old.id
         )
     };
-    Ok(Some((message, !legacy)))
+    Ok(Some((message, !legacy || options.refresh_catalog)))
 }
 
 fn commit_registry(
@@ -189,17 +196,31 @@ fn commit_registry(
     journal.finish_migration(path, "complete")
 }
 
-async fn swap(journal: &mut Journal, path: &Path, old: &Record, new: &Record) -> Result<bool> {
-    let change = journal
-        .migration
-        .as_ref()
-        .context("Missing service migration")?;
+async fn swap(
+    journal: &mut Journal,
+    path: &Path,
+    old: &Record,
+    new: &Record,
+    config: crate::config::Config,
+    options: &Selection,
+) -> Result<bool> {
     let result = async {
+        let change = journal
+            .migration
+            .as_ref()
+            .context("Missing service migration")?;
         if !change.stop(old).await? {
             return Ok(false);
         }
         super::super::checkpoint("upgrade-stopped")?;
-        change.activate(new)?;
+        if options.refresh_catalog {
+            super::refresh(new, config, journal, path, options).await?;
+        }
+        journal
+            .migration
+            .as_ref()
+            .context("Missing service migration")?
+            .activate(new)?;
         super::super::checkpoint("upgrade-registered")?;
         runtime::ready(new).await?;
         super::super::checkpoint("upgrade-ready")?;

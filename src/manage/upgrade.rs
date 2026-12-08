@@ -96,7 +96,7 @@ pub async fn apply(
             continue;
         }
         if let Some((message, restart_clients)) =
-            migration::apply(root, registry, index, &old, target, hash).await?
+            migration::apply(root, registry, index, &old, target, hash, options).await?
         {
             results.push(message);
             if restart_clients {
@@ -107,7 +107,8 @@ pub async fn apply(
             continue;
         }
         let config = crate::config::Config::load(&old.config())?;
-        let changed = crate::catalog::Catalog::load(&config.catalog_file, &config.backend).is_err();
+        let changed = options.refresh_catalog
+            || crate::catalog::Catalog::load(&config.catalog_file, &config.backend).is_err();
         if old.binary_hash == hash
             && !changed
             && service::installed(&old)?

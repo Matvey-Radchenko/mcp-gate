@@ -6,10 +6,10 @@ use anyhow::{Result, ensure};
 use std::path::Path;
 
 pub async fn restore(journal: &mut Journal, journal_path: &std::path::Path) -> Result<Vec<String>> {
-    let mut recovery = journal.restore();
     if journal.migration.is_some() {
-        return restore_migration(journal, journal_path, recovery).await;
+        return restore_migration(journal, journal_path).await;
     }
+    let mut recovery = journal.restore();
     if recovery.is_empty() {
         for record in journal.services.iter().rev() {
             match rollback_service(record).await {
@@ -48,36 +48,45 @@ pub async fn restore(journal: &mut Journal, journal_path: &std::path::Path) -> R
     Ok(recovery)
 }
 
-async fn restore_migration(
-    journal: &mut Journal,
-    path: &Path,
-    mut issues: Vec<String>,
-) -> Result<Vec<String>> {
+async fn restore_migration(journal: &mut Journal, path: &Path) -> Result<Vec<String>> {
+    let [record] = journal.restart.as_slice() else {
+        journal.phase = "needs-attention".into();
+        journal.save(path)?;
+        return Ok(vec![
+            "Migration journal is missing its previous service".into(),
+        ]);
+    };
+    let config = record.config();
+    let catalog_may_be_loaded = journal.changes.iter().any(|change| change.path == config);
+    // A restarted gateway caches the catalog. Stop it before restoring the
+    // files even when its service definition did not change.
+    let mut issues = if catalog_may_be_loaded {
+        Vec::new()
+    } else {
+        journal.restore()
+    };
     if issues.is_empty() {
         let change = journal
             .migration
             .as_ref()
             .expect("Migration recovery requires a binary change");
-        if let [record] = journal.restart.as_slice() {
-            match change.restore(record).await {
-                Ok(()) => {
-                    let phase = match service::resume(record).await {
-                        Ok(()) => "restored",
-                        Err(_) => {
-                            issues.push(format!(
-                                "Previous service {} could not be restored",
-                                record.id
-                            ));
-                            "restored-service-unavailable"
-                        }
-                    };
-                    journal.finish_migration(path, phase)?;
-                    return Ok(issues);
-                }
-                Err(error) => issues.push(format!("Service {} retained: {error}", record.id)),
-            }
-        } else {
-            issues.push("Migration journal is missing its previous service".into());
+        match change.restore(record, catalog_may_be_loaded).await {
+            Ok(()) if catalog_may_be_loaded => issues = journal.restore(),
+            Ok(()) => {}
+            Err(error) => issues.push(format!("Service {} retained: {error}", record.id)),
+        }
+        if issues.is_empty() {
+            let phase = if service::resume(record).await.is_ok() {
+                "restored"
+            } else {
+                issues.push(format!(
+                    "Previous service {} could not be restored",
+                    record.id
+                ));
+                "restored-service-unavailable"
+            };
+            journal.finish_migration(path, phase)?;
+            return Ok(issues);
         }
     }
     journal.phase = "needs-attention".into();

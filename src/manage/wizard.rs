@@ -65,6 +65,9 @@ async fn setup_scope(
     }
     super::trace::log("setup_scope: after ui::scope");
     let mut inventory = inventory::read(options, registry, false).await?;
+    if options.refresh_catalog {
+        inventory.candidates.clear();
+    }
     super::trace::log("setup_scope: inventory::read done");
     if let Some(cwd) = options.cwd.clone() {
         let cwd = super::context::resolve_directory(&cwd)?;
@@ -80,6 +83,10 @@ async fn setup_scope(
         .iter()
         .filter(|r| super::upgrade::selected(r, options, &inventory.connections))
         .collect();
+    ensure!(
+        !options.refresh_catalog || !managed.is_empty(),
+        "No managed gateways match --refresh-catalog"
+    );
     if interactive {
         ui::fresh_line();
     }
@@ -90,7 +97,11 @@ async fn setup_scope(
     super::trace::log("setup_scope: inspect start");
     let count = inspect(&mut inventory, options, managed.len());
     super::trace::log(&format!("setup_scope: inspect done count={count}"));
-    let mut helpers = helper_migration::plan(root, registry, options)?;
+    let mut helpers = if options.refresh_catalog {
+        helper_migration::Plan::default()
+    } else {
+        helper_migration::plan(root, registry, options)?
+    };
     for issue in helpers.issues.drain(..) {
         if !inventory
             .issues

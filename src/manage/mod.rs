@@ -63,6 +63,8 @@ pub struct Selection {
     /// Set by `remove --all`. Hidden here so `setup` does not advertise it.
     #[arg(skip)]
     pub all: bool,
+    #[arg(skip)]
+    pub(crate) refresh_catalog: bool,
     /// Show source files and connections that cannot be changed.
     #[arg(long)]
     pub details: bool,
@@ -91,7 +93,8 @@ pub struct Status {
     #[arg(long)]
     pub config: Option<PathBuf>,
 }
-pub async fn setup(options: Selection) -> Result<()> {
+pub async fn setup(mut options: Selection, refresh_catalog: bool) -> Result<()> {
+    options.refresh_catalog = refresh_catalog;
     setup::run(options).await
 }
 pub async fn status(options: Status) -> Result<()> {

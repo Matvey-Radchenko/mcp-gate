@@ -67,6 +67,12 @@ blocked/recovering/dormant/running, preserves legacy runtime state, and reports 
 typed failure reason and cooldown. An older health response without backend state
 is reported as unknown, not ready merely because its worker count is zero.
 
+To review and refresh an existing gateway after catalog drift, run
+`mcp-gate setup --client codex --server <name> --refresh-catalog`.
+Add `--dry-run` to preview the operation without starting the backend.
+Setup defers the refresh while the gateway is busy. Once idle, it discovers
+the catalog and waits for approval before saving it and starting the gateway.
+
 `state_dir/recovery.jsonl` records typed failure and cleanup events with time,
 daemon PID and generation, never tool arguments/results or peer error text. It is
 private and rotates at 64 KiB to one previous file. Journal failure is reported to

@@ -27,7 +27,11 @@ impl ServerHandler for Mock {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.protocol_version = ProtocolVersion::V_2025_11_25;
-        info.server_info = Implementation::new("mock", "mock-1");
+        let version = std::env::var_os("MOCK_VERSION_FILE").map_or_else(
+            || "mock-1".into(),
+            |path| std::fs::read_to_string(path).expect("read fixture version"),
+        );
+        info.server_info = Implementation::new("mock", version);
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.capabilities.tools.as_mut().unwrap().list_changed = Some(true);
         if std::env::var_os("MOCK_CORE_CATALOG").is_some() {

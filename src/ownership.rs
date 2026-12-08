@@ -138,7 +138,7 @@ impl BackendSlot {
         if !valid {
             self.fail(Reason::CatalogChanged);
             return Err(
-                "Backend catalog changed. Regenerate/review it before use; no action was dispatched.",
+                "Backend catalog changed. Review it with setup --refresh-catalog for managed gateways; no action was dispatched.",
             );
         }
         Ok(())

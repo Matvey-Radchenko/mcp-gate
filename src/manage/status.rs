@@ -294,7 +294,7 @@ async fn probe(record: &store::Record, config: &Config) -> Vec<String> {
         Ok(value) if value["workers"] == 0 => {
             if verify_probe(config).await.is_err() {
                 issues.push(
-                    "Backend discovery failed or catalog changed; rerun setup with review".into(),
+                    "Backend discovery failed or catalog changed; check backend access or review with setup --refresh-catalog".into(),
                 );
             }
         }
@@ -332,7 +332,7 @@ async fn verify_probe(config: &Config) -> anyhow::Result<()> {
     // Active diagnostics must detect drift without accepting or saving it.
     anyhow::ensure!(
         serde_json::to_value(recorded)? == serde_json::to_value(discovered)?,
-        "Backend catalog changed; rerun setup with review"
+        "Backend catalog changed; review it with setup --refresh-catalog"
     );
     Ok(())
 }
