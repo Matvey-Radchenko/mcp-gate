@@ -468,14 +468,14 @@ async fn adopted_gateway_runs_and_refreshes_from_managed_store_without_client_ch
 #[tokio::test]
 #[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
 async fn refresh_preserves_config_edited_during_discovery() {
-    use std::{process::Stdio, time::Duration};
+    use std::time::Duration;
 
     let fixture = migration_fixture::Installation::new();
     let version_file = fixture.project.join("backend-version");
     fs::write(&version_file, "mock-1").unwrap();
     set_backend_env(&fixture, "MOCK_VERSION_FILE", &version_file);
-    let pause = fixture.project.join("discovery.pause");
-    set_backend_env(&fixture, "MOCK_DISCOVERY_PAUSE_FILE", &pause);
+    let edit_request = fixture.project.join("discovery-edit.json");
+    set_backend_env(&fixture, "MOCK_DISCOVERY_CONFIG_EDIT", &edit_request);
     fixture.run("setup");
 
     let record = store::load(&fixture.root).unwrap().gateways.remove(0);
@@ -483,34 +483,28 @@ async fn refresh_preserves_config_edited_during_discovery() {
     let mut config = mcp_gate::config::Config::load(&config_path).unwrap();
     let original_catalog = fs::read(&config.catalog_file).unwrap();
     fs::write(&version_file, "mock-2").unwrap();
-    fs::write(&pause, b"").unwrap();
-
-    let child = tokio::process::Command::from(fixture.command("setup"))
-        .arg("--refresh-catalog")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let entered = pause.with_extension("entered");
-    tokio::time::timeout(Duration::from_secs(45), async {
-        while !entered.is_file() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("refresh did not reach catalog discovery");
 
     config.idle_seconds = Some(3_600);
     let edited = toml::to_string_pretty(&config).unwrap();
-    fs::write(&config_path, &edited).unwrap();
-    fs::remove_file(pause).unwrap();
+    // tools/list applies the edit after setup has read its configuration.
+    fs::write(
+        &edit_request,
+        serde_json::to_vec(&json!({"target": config_path, "contents": edited})).unwrap(),
+    )
+    .unwrap();
 
-    let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+    let mut refresh = tokio::process::Command::from(fixture.command("setup"));
+    refresh.arg("--refresh-catalog").kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(300), refresh.output())
         .await
-        .expect("refresh did not finish")
+        .expect("refresh command did not finish")
         .unwrap();
     migration_fixture::Installation::check(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !edit_request.exists(),
+        "refresh did not reach the fixture edit: {stderr}"
+    );
     assert!(
         fs::read_to_string(&config_path).unwrap() == edited,
         "refresh did not preserve the manual configuration edit"
@@ -519,8 +513,10 @@ async fn refresh_preserves_config_edited_during_discovery() {
         fs::read(&config.catalog_file).unwrap() == original_catalog,
         "refresh published a catalog based on stale configuration"
     );
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "refresh accepted a stale configuration"
+    );
     assert!(stderr.contains("Configuration changed"), "{stderr}");
     assert_eq!(
         runtime::health(&record).await.unwrap()["backend_version"],

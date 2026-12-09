@@ -20,6 +20,31 @@ struct Mock {
     changed_tools: AtomicBool,
     changed_core: AtomicBool,
 }
+fn apply_discovery_config_edit() {
+    use std::{fs, io::ErrorKind, path::PathBuf};
+
+    #[derive(serde::Deserialize)]
+    struct Edit {
+        target: PathBuf,
+        contents: String,
+    }
+
+    let Some(request) = std::env::var_os("MOCK_DISCOVERY_CONFIG_EDIT").map(PathBuf::from) else {
+        return;
+    };
+    // Claim the edit so a later tools/list cannot apply it again.
+    let claimed = request.with_extension("applying");
+    match fs::rename(&request, &claimed) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => panic!("claim fixture configuration edit: {error}"),
+    }
+    let edit: Edit = serde_json::from_slice(&fs::read(&claimed).expect("read fixture edit"))
+        .expect("parse fixture edit");
+    fs::write(edit.target, edit.contents).expect("write fixture configuration");
+    fs::remove_file(claimed).expect("remove completed fixture edit");
+}
+
 impl ServerHandler for Mock {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Owned(vec![ProtocolVersion::V_2025_11_25])
@@ -59,20 +84,7 @@ impl ServerHandler for Mock {
                 None,
             ));
         }
-        if let Some(path) = std::env::var_os("MOCK_DISCOVERY_PAUSE_FILE")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_file())
-        {
-            use std::time::Duration;
-            std::fs::write(path.with_extension("entered"), b"").expect("signal discovery");
-            tokio::time::timeout(Duration::from_secs(20), async {
-                while path.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("release fixture discovery");
-        }
+        apply_discovery_config_edit();
         let mut tools: Vec<Tool> = ["state", "pause", "roots", "crash"]
             .into_iter()
             .filter(|name| *name != "roots" || !self.changed_tools.load(Ordering::SeqCst))
