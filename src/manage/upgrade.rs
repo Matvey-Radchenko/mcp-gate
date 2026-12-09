@@ -21,6 +21,22 @@ pub struct Outcome {
     pub restart: std::collections::BTreeSet<crate::clients::Client>,
 }
 
+/// Keep the bytes the parsed configuration came from until publication.
+struct ConfigSnapshot {
+    config: Config,
+    bytes: Vec<u8>,
+}
+
+impl ConfigSnapshot {
+    fn load(path: &Path) -> Result<Self> {
+        let contents = std::fs::read_to_string(path)?;
+        Ok(Self {
+            config: Config::parse(&contents)?,
+            bytes: contents.into_bytes(),
+        })
+    }
+}
+
 pub(super) fn binary_path(root: &Path, hash: &str) -> PathBuf {
     root.join("binaries")
         .join(format!("{}-{hash}", env!("CARGO_PKG_VERSION")))
@@ -96,7 +112,7 @@ pub async fn apply(
             continue;
         }
         if let Some((message, restart_clients)) =
-            migration::apply(root, registry, index, &old, target, hash).await?
+            migration::apply(root, registry, index, &old, target, hash, options).await?
         {
             results.push(message);
             if restart_clients {
@@ -106,8 +122,10 @@ pub async fn apply(
             }
             continue;
         }
-        let config = crate::config::Config::load(&old.config())?;
-        let changed = crate::catalog::Catalog::load(&config.catalog_file, &config.backend).is_err();
+        let snapshot = ConfigSnapshot::load(&old.config())?;
+        let config = &snapshot.config;
+        let changed = options.refresh_catalog
+            || crate::catalog::Catalog::load(&config.catalog_file, &config.backend).is_err();
         if old.binary_hash == hash
             && !changed
             && service::installed(&old)?
@@ -154,7 +172,7 @@ pub async fn apply(
         let result: Result<()> = async {
             super::checkpoint("upgrade-stopped")?;
             if changed {
-                refresh(&new, config, &mut journal, &path, options).await?;
+                refresh(&new, snapshot, &mut journal, &path, options).await?;
             }
             service::register(&new)?;
             super::checkpoint("upgrade-registered")?;
@@ -201,12 +219,13 @@ pub async fn apply(
 }
 async fn refresh(
     record: &Record,
-    mut config: Config,
+    snapshot: ConfigSnapshot,
     journal: &mut store::Journal,
     path: &Path,
     options: &Selection,
 ) -> Result<()> {
-    let recipe = refresh_recipe(record, &config)?;
+    let ConfigSnapshot { mut config, bytes } = snapshot;
+    let recipe = refresh_recipe(&config)?;
     eprintln!(
         "Refreshing catalog with the original command; npx, uvx or Docker may download dependencies. No tools are called."
     );
@@ -220,6 +239,11 @@ async fn refresh(
         );
     }
     super::preview::catalog_change(&config.catalog_file, &catalog, options)?;
+    let config_path = record.config();
+    ensure!(
+        store::read_optional(&config_path)? == bytes,
+        "Configuration changed during catalog refresh; rerun setup"
+    );
     let target = &config.catalog_file;
     journal.write(
         path,
@@ -227,16 +251,15 @@ async fn refresh(
         store::read_optional(target)?,
         serde_json::to_vec_pretty(&catalog)?,
     )?;
-    let target = record.config();
     journal.write(
         path,
-        &target,
-        store::read_optional(&target)?,
+        &config_path,
+        bytes,
         toml::to_string_pretty(&config)?.into_bytes(),
     )
 }
 
-fn refresh_recipe(record: &Record, config: &Config) -> Result<Option<Recipe>> {
+fn refresh_recipe(config: &Config) -> Result<Option<Recipe>> {
     // The operator owns this decision; discovery and catalog review still
     // run before either the catalog or configuration is written.
     if config.ownership_source == Some(OwnershipSource::Operator) {
@@ -248,26 +271,12 @@ fn refresh_recipe(record: &Record, config: &Config) -> Result<Option<Recipe>> {
         command.push(entry.to_string_lossy().into_owned());
     }
     command.extend(config.backend.args.clone());
-    let candidate = crate::clients::Candidate {
-        binding: record
-            .bindings
-            .first()
-            .context("Managed gateway has no bindings")?
-            .clone(),
-        command,
-        cwd: config
-            .backend
-            .working_directory
-            .clone()
-            .context("Managed backend has no cwd")?,
-        env: config.backend.env.clone(),
-        env_files: config.backend.env_files.clone(),
-        inherit_env: config.backend.inherit_env.clone(),
-        issue: None,
-        recipe: None,
-        service_label: None,
-    };
-    let recipe = crate::clients::recipes::matching(&candidate);
+    let cwd = config
+        .backend
+        .working_directory
+        .as_deref()
+        .unwrap_or(&config.state_dir);
+    let recipe = crate::clients::recipes::matching_invocation(&command, cwd, &config.backend.env);
     ensure!(
         config.ownership != Ownership::Shared
             || recipe.as_ref().is_some_and(|r| r.mode == "shared"),
@@ -293,22 +302,6 @@ mod tests {
     fn refresh_accepts_operator_shared_config_without_a_reviewed_recipe() {
         let directory = tempfile::tempdir().unwrap();
         let cwd = directory.path();
-        let record = Record {
-            removing: false,
-            id: "operator-gateway".into(),
-            release: cwd.into(),
-            label: "local.mcp-gate.operator-gateway".into(),
-            binary_hash: "fixture".into(),
-            binary: cwd.join("gateway"),
-            bindings: vec![
-                serde_json::from_value(json!({
-                    "client": "codex", "name": "fixture", "source": cwd.join("source"),
-                    "target": cwd.join("source"), "source_path": [], "path": [], "toml": true,
-                    "before": {}, "direct": {}, "after": {}
-                }))
-                .unwrap(),
-            ],
-        };
         let mut config: Config = serde_json::from_value(json!({
             "format_version": 2, "ownership": "shared", "listen": "127.0.0.1:12345",
             "token_file": cwd.join("token"), "catalog_file": cwd.join("catalog.json"),
@@ -320,7 +313,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            refresh_recipe(&record, &config)
+            refresh_recipe(&config)
                 .err()
                 .unwrap()
                 .to_string()
@@ -328,7 +321,7 @@ mod tests {
         );
         config.ownership_source = Some(OwnershipSource::Operator);
         config.validate().unwrap();
-        assert!(refresh_recipe(&record, &config).unwrap().is_none());
+        assert!(refresh_recipe(&config).unwrap().is_none());
         assert!(config.ownership == Ownership::Shared);
     }
 

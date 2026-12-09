@@ -49,7 +49,9 @@ pub async fn run(mut options: Selection) -> Result<()> {
     recovery::pending(&root).await?;
     let mut registry = store::load(&root)?;
     let binary = upgrade::binary(&root)?;
-    current::publish(&root, &binary, &chosen.hash)?;
+    if !options.refresh_catalog {
+        current::publish(&root, &binary, &chosen.hash)?;
+    }
     let mut updates = upgrade::apply(
         &root,
         &mut registry,

@@ -165,7 +165,11 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let value: Self = toml::from_str(&std::fs::read_to_string(path)?)
+        Self::parse(&std::fs::read_to_string(path)?)
+    }
+
+    pub(crate) fn parse(contents: &str) -> Result<Self> {
+        let value: Self = toml::from_str(contents)
             .map_err(|_| anyhow::anyhow!("Invalid gateway configuration; values hidden"))?;
         value.validate()?;
         Ok(value)

@@ -20,6 +20,31 @@ struct Mock {
     changed_tools: AtomicBool,
     changed_core: AtomicBool,
 }
+fn apply_discovery_config_edit() {
+    use std::{fs, io::ErrorKind, path::PathBuf};
+
+    #[derive(serde::Deserialize)]
+    struct Edit {
+        target: PathBuf,
+        contents: String,
+    }
+
+    let Some(request) = std::env::var_os("MOCK_DISCOVERY_CONFIG_EDIT").map(PathBuf::from) else {
+        return;
+    };
+    // Claim the edit so a later tools/list cannot apply it again.
+    let claimed = request.with_extension("applying");
+    match fs::rename(&request, &claimed) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => panic!("claim fixture configuration edit: {error}"),
+    }
+    let edit: Edit = serde_json::from_slice(&fs::read(&claimed).expect("read fixture edit"))
+        .expect("parse fixture edit");
+    fs::write(edit.target, edit.contents).expect("write fixture configuration");
+    fs::remove_file(claimed).expect("remove completed fixture edit");
+}
+
 impl ServerHandler for Mock {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Owned(vec![ProtocolVersion::V_2025_11_25])
@@ -27,7 +52,11 @@ impl ServerHandler for Mock {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.protocol_version = ProtocolVersion::V_2025_11_25;
-        info.server_info = Implementation::new("mock", "mock-1");
+        let version = std::env::var_os("MOCK_VERSION_FILE").map_or_else(
+            || "mock-1".into(),
+            |path| std::fs::read_to_string(path).expect("read fixture version"),
+        );
+        info.server_info = Implementation::new("mock", version);
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.capabilities.tools.as_mut().unwrap().list_changed = Some(true);
         if std::env::var_os("MOCK_CORE_CATALOG").is_some() {
@@ -55,6 +84,7 @@ impl ServerHandler for Mock {
                 None,
             ));
         }
+        apply_discovery_config_edit();
         let mut tools: Vec<Tool> = ["state", "pause", "roots", "crash"]
             .into_iter()
             .filter(|name| *name != "roots" || !self.changed_tools.load(Ordering::SeqCst))

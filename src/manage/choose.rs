@@ -147,7 +147,7 @@ fn selection_plan(
     json!({"servers":servers,
         "helper_migrations":choice.helpers.iter().map(super::helper_migration::Rewrite::summary).collect::<Vec<_>>(),
         "refresh_helper_binary":choice.refresh,
-        "managed":selected.iter().map(|record| preview::managed(record, choice.root, choice.hash)).collect::<Vec<_>>(),
+        "managed":selected.iter().map(|record| preview::managed(record, choice.root, choice.hash, choice.options.refresh_catalog)).collect::<Vec<_>>(),
         "connections":choice.connections,"source_issues":choice.issues,
         "discovery":"Runs the original command; npx, uvx and Docker may download dependencies.",
         "verification":"Gateway readiness does not confirm the application has switched."})

@@ -299,7 +299,12 @@ pub fn target(binding: &Binding) -> Value {
     json!({"client":binding.client,"name":binding.name,"source":binding.source,"target":binding.target})
 }
 
-pub fn managed(record: &super::store::Record, root: &std::path::Path, hash: &str) -> Value {
+pub fn managed(
+    record: &super::store::Record,
+    root: &std::path::Path,
+    hash: &str,
+    refresh_catalog: bool,
+) -> Value {
     let target = super::upgrade::binary_path(root, hash);
     let observed = super::service::snapshot(record);
     let observed_binary = observed
@@ -317,6 +322,8 @@ pub fn managed(record: &super::store::Record, root: &std::path::Path, hash: &str
     });
     let action = if record.removing {
         "finish pending remove"
+    } else if refresh_catalog {
+        "idle gateway: rediscover original command and review catalog changes; busy gateway: defer"
     } else if migration {
         "migrate the gateway binary to the managed store when idle; preserve service settings"
     } else if record.bindings.is_empty() && observed_binary == Some(target.as_path()) {
@@ -332,7 +339,8 @@ pub fn managed(record: &super::store::Record, root: &std::path::Path, hash: &str
         "gateway_binary_changed":binary_changed, "managed_store_migration":migration,
         "service_definition_checked":observed.is_ok(),
         "client_settings":if record.bindings.is_empty() { "no saved bindings" } else { "saved direct settings retained" },
-        "backend_or_catalog_changed":catalog_changed, "action":action, "endpoint_and_credentials":"preserved"})
+        "backend_or_catalog_changed":catalog_changed, "refresh_catalog":refresh_catalog,
+        "action":action, "endpoint_and_credentials":"preserved"})
 }
 
 pub fn catalog_change(
@@ -350,12 +358,15 @@ pub fn catalog_change(
         .map(|c| c.tools.iter().map(|t| t.name.as_ref()).collect())
         .unwrap_or_default();
     eprintln!(
-        "Catalog review: {} tools; {} added, {} removed. Backend serverInfo.version changed: {}. Client permissions remain unchanged.",
+        "Catalog review: {} tools; {} added, {} removed. Backend serverInfo.version: {} -> {}. Client permissions remain unchanged.",
         catalog.tools.len(),
         new_names.difference(&old_names).count(),
         old_names.difference(&new_names).count(),
-        old.as_ref()
-            .is_none_or(|c| c.backend_version != catalog.backend_version)
+        redact(&json!(
+            old.as_ref()
+                .map_or("<unknown>", |c| c.backend_version.as_str())
+        )),
+        redact(&json!(catalog.backend_version))
     );
     if options.diff {
         eprintln!(

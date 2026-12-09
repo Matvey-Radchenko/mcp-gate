@@ -14,7 +14,7 @@ use super::linux::replacement as platform;
 #[cfg(windows)]
 use super::scheduler as platform;
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Definition {
     pub path: Option<PathBuf>,
     pub bytes: Vec<u8>,
@@ -64,9 +64,13 @@ pub struct BinaryChange {
 impl BinaryChange {
     pub(in crate::manage) fn prepare(snapshot: Snapshot, target: &Path) -> Result<Self> {
         let before = snapshot.definition;
-        let after = Definition {
-            bytes: platform::rewrite(&before, &snapshot.binary, target)?,
-            path: before.path.clone(),
+        let after = if snapshot.binary == target {
+            before.clone()
+        } else {
+            Definition {
+                bytes: platform::rewrite(&before, &snapshot.binary, target)?,
+                path: before.path.clone(),
+            }
         };
         Ok(Self { before, after })
     }
@@ -81,7 +85,9 @@ impl BinaryChange {
 
     pub(in crate::manage) fn activate(&self, record: &Record) -> Result<()> {
         check(record, &self.before)?;
-        publish(record, &self.after)?;
+        if self.before != self.after {
+            publish(record, &self.after)?;
+        }
         ensure!(
             snapshot(record)?.is_some_and(|current| current.binary == record.binary),
             "Service manager did not retain the migrated executable"
@@ -89,20 +95,27 @@ impl BinaryChange {
         platform::start(record)
     }
 
-    pub(in crate::manage) async fn restore(&self, record: &Record) -> Result<()> {
+    pub(in crate::manage) async fn restore(
+        &self,
+        record: &Record,
+        catalog_may_be_loaded: bool,
+    ) -> Result<()> {
         let current =
             snapshot(record)?.context("Service definition disappeared during migration")?;
-        if current.definition != self.before {
+        let definition_changed = current.definition != self.before;
+        if definition_changed || catalog_may_be_loaded {
             ensure!(
-                current.definition == self.after,
+                !definition_changed || current.definition == self.after,
                 "Later service definition edits preserved; manual recovery required"
             );
             let stopped = runtime::stop_with(record, || {
-                check(record, &self.after)?;
+                check(record, &current.definition)?;
                 platform::stop(record)
             })
             .await?;
             ensure!(stopped, "Migrated gateway retained: busy or health unknown");
+        }
+        if definition_changed {
             check(record, &self.after)?;
             publish(record, &self.before)?;
         }

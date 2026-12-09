@@ -69,7 +69,7 @@ impl Lifecycle {
                     .as_ref()
                     .is_some_and(|f| f["reason"] == "catalog_changed")
                 {
-                    "Backend catalog changed. Rerun setup with review; no action was dispatched."
+                    "Backend catalog changed. Review it with setup --refresh-catalog for managed gateways; no action was dispatched."
                 } else {
                     "Backend state was lost; the last action was NOT retried. In shared mode restart the gateway after checking the previous action. Reconnect in session mode."
                 },
