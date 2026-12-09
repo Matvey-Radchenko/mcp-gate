@@ -59,6 +59,20 @@ impl ServerHandler for Mock {
                 None,
             ));
         }
+        if let Some(path) = std::env::var_os("MOCK_DISCOVERY_PAUSE_FILE")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_file())
+        {
+            use std::time::Duration;
+            std::fs::write(path.with_extension("entered"), b"").expect("signal discovery");
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("release fixture discovery");
+        }
         let mut tools: Vec<Tool> = ["state", "pause", "roots", "crash"]
             .into_iter()
             .filter(|name| *name != "roots" || !self.changed_tools.load(Ordering::SeqCst))

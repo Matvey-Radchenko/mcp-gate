@@ -116,7 +116,8 @@ pub(super) async fn apply(
         return Ok(None);
     }
     let legacy = state == BinaryState::Migration;
-    let config = crate::config::Config::load(&old.config())?;
+    let captured = super::ConfigSnapshot::load(&old.config())?;
+    let config = &captured.config;
     // Keep catalog discovery and review in the established upgrade path
     // for a bound gateway with a backend that has changed.
     if !options.refresh_catalog
@@ -142,7 +143,7 @@ pub(super) async fn apply(
         migration: Some(change),
     };
     journal.save(&path)?;
-    if !swap(&mut journal, &path, old, &new, config, options).await? {
+    if !swap(&mut journal, &path, old, &new, captured, options).await? {
         let action = if legacy { "migration" } else { "update" };
         return Ok(Some((
             format!(
@@ -201,7 +202,7 @@ async fn swap(
     path: &Path,
     old: &Record,
     new: &Record,
-    config: crate::config::Config,
+    config: super::ConfigSnapshot,
     options: &Selection,
 ) -> Result<bool> {
     let result = async {

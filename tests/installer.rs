@@ -227,17 +227,21 @@ mod migration_fixture;
 )]
 mod support;
 
+fn set_backend_env(fixture: &migration_fixture::Installation, key: &str, value: &std::path::Path) {
+    let project_key = mcp_gate::clients::claude_project_key(&fixture.project).unwrap();
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.settings).unwrap()).unwrap();
+    settings["projects"][project_key]["mcpServers"]["fixture"]["env"][key] = json!(value);
+    fs::write(&fixture.settings, serde_json::to_vec(&settings).unwrap()).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
 async fn explicit_refresh_recovers_catalog_drift_with_the_same_gateway_binary() {
     let fixture = migration_fixture::Installation::new();
     let version_file = fixture.project.join("backend-version");
     fs::write(&version_file, "mock-1").unwrap();
-    let key = mcp_gate::clients::claude_project_key(&fixture.project).unwrap();
-    let mut settings: serde_json::Value = serde_json::from_slice(&fixture.original).unwrap();
-    settings["projects"][key]["mcpServers"]["fixture"]["env"]["MOCK_VERSION_FILE"] =
-        json!(version_file);
-    fs::write(&fixture.settings, serde_json::to_vec(&settings).unwrap()).unwrap();
+    set_backend_env(&fixture, "MOCK_VERSION_FILE", &version_file);
 
     fixture.run("setup");
     let registry = store::load(&fixture.root).unwrap();
@@ -304,8 +308,11 @@ async fn explicit_refresh_recovers_catalog_drift_with_the_same_gateway_binary() 
 
 #[tokio::test]
 #[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
-async fn adopted_gateway_runs_from_managed_store_without_client_changes() {
+async fn adopted_gateway_runs_and_refreshes_from_managed_store_without_client_changes() {
     let fixture = migration_fixture::Installation::new();
+    let version_file = fixture.project.join("backend-version");
+    fs::write(&version_file, "mock-1").unwrap();
+    set_backend_env(&fixture, "MOCK_VERSION_FILE", &version_file);
     fixture.run("setup");
     let mut registry = store::load(&fixture.root).unwrap();
     let current = registry.gateways[0].clone();
@@ -327,6 +334,25 @@ async fn adopted_gateway_runs_from_managed_store_without_client_changes() {
     store::save(&fixture.root, &registry).unwrap();
     service::register(&legacy).unwrap();
     runtime::ready(&legacy).await.unwrap();
+
+    registry.gateways.clear();
+    store::save(&fixture.root, &registry).unwrap();
+    let adopted = fixture
+        .command("adopt")
+        .arg(legacy.label.strip_prefix("local.mcp-gate.").unwrap())
+        .output();
+    if !adopted.as_ref().is_ok_and(|output| output.status.success()) {
+        // Keep the service discoverable by the fixture's cleanup on failure.
+        registry.gateways.push(legacy.clone());
+        store::save(&fixture.root, &registry).unwrap();
+    }
+    let adopted = adopted.unwrap();
+    migration_fixture::Installation::check(&adopted);
+    assert!(
+        adopted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&adopted.stderr)
+    );
 
     let clients = fs::read(&fixture.settings).unwrap();
     let config = fs::read(legacy.config()).unwrap();
@@ -413,5 +439,91 @@ async fn adopted_gateway_runs_from_managed_store_without_client_changes() {
     assert_eq!(
         runtime::health(&migrated).await.unwrap()["pid"],
         health["pid"]
+    );
+
+    fs::write(&version_file, "mock-2").unwrap();
+    let refresh = fixture
+        .command("setup")
+        .arg("--refresh-catalog")
+        .output()
+        .unwrap();
+    migration_fixture::Installation::check(&refresh);
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let refreshed = store::load(&fixture.root).unwrap().gateways.remove(0);
+    assert_eq!(refreshed.binary, migrated.binary);
+    assert!(refreshed.bindings.is_empty());
+    assert_eq!(fs::read(&fixture.settings).unwrap(), clients);
+    let config = mcp_gate::config::Config::load(&refreshed.config()).unwrap();
+    assert_eq!(config.backend.version, "mock-2");
+    let base = format!("http://{}", config.listen);
+    let fresh = support::Session::authenticated(&base, false, &config.token().unwrap()).await;
+    assert!(support::mock_value(&fresh.call("state", json!({})).await)["pid"].is_u64());
+    fresh.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Registers an isolated temporary user service; requires a logged-in user service manager"]
+async fn refresh_preserves_config_edited_during_discovery() {
+    use std::{process::Stdio, time::Duration};
+
+    let fixture = migration_fixture::Installation::new();
+    let version_file = fixture.project.join("backend-version");
+    fs::write(&version_file, "mock-1").unwrap();
+    set_backend_env(&fixture, "MOCK_VERSION_FILE", &version_file);
+    let pause = fixture.project.join("discovery.pause");
+    set_backend_env(&fixture, "MOCK_DISCOVERY_PAUSE_FILE", &pause);
+    fixture.run("setup");
+
+    let record = store::load(&fixture.root).unwrap().gateways.remove(0);
+    let config_path = record.config();
+    let mut config = mcp_gate::config::Config::load(&config_path).unwrap();
+    let original_catalog = fs::read(&config.catalog_file).unwrap();
+    fs::write(&version_file, "mock-2").unwrap();
+    fs::write(&pause, b"").unwrap();
+
+    let child = tokio::process::Command::from(fixture.command("setup"))
+        .arg("--refresh-catalog")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let entered = pause.with_extension("entered");
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while !entered.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("refresh did not reach catalog discovery");
+
+    config.idle_seconds = Some(3_600);
+    let edited = toml::to_string_pretty(&config).unwrap();
+    fs::write(&config_path, &edited).unwrap();
+    fs::remove_file(pause).unwrap();
+
+    let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+        .await
+        .expect("refresh did not finish")
+        .unwrap();
+    migration_fixture::Installation::check(&output);
+    assert!(
+        fs::read_to_string(&config_path).unwrap() == edited,
+        "refresh did not preserve the manual configuration edit"
+    );
+    assert!(
+        fs::read(&config.catalog_file).unwrap() == original_catalog,
+        "refresh published a catalog based on stale configuration"
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Configuration changed"), "{stderr}");
+    assert_eq!(
+        runtime::health(&record).await.unwrap()["backend_version"],
+        "mock-1"
     );
 }

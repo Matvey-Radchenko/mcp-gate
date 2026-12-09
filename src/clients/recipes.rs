@@ -47,7 +47,15 @@ pub fn entrypoint(command: &[String], cwd: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 pub fn matching(candidate: &Candidate) -> Option<Recipe> {
-    let entry = entrypoint(&candidate.command, &candidate.cwd);
+    matching_invocation(&candidate.command, &candidate.cwd, &candidate.env)
+}
+
+pub(crate) fn matching_invocation(
+    command: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<Recipe> {
+    let entry = entrypoint(command, cwd);
     let hash = entry.as_ref().and_then(|p| crate::catalog::digest(p).ok());
     let package = entry.as_ref().and_then(|p| metadata(p));
     all().into_iter().find(|r| {
@@ -74,32 +82,23 @@ pub fn matching(candidate: &Candidate) -> Option<Recipe> {
         {
             return false;
         }
-        r.required_args
-            .iter()
-            .all(|a| candidate.command.contains(a))
+        r.required_args.iter().all(|a| command.contains(a))
             && r.allowed_env
                 .as_ref()
-                .is_none_or(|allowed| candidate.env.keys().all(|key| allowed.contains(key)))
-            && r.allowed_args.as_ref().is_none_or(|allowed| {
-                candidate
-                    .command
-                    .iter()
-                    .skip(2)
-                    .all(|a| allowed.contains(a))
-            })
+                .is_none_or(|allowed| env.keys().all(|key| allowed.contains(key)))
+            && r.allowed_args
+                .as_ref()
+                .is_none_or(|allowed| command.iter().skip(2).all(|a| allowed.contains(a)))
             && r.required_options.iter().all(|(key, value)| {
-                candidate
-                    .command
+                command
                     .windows(2)
                     .any(|args| args[0] == *key && args[1] == *value)
             })
-            && r.required_env
-                .iter()
-                .all(|(k, v)| candidate.env.get(k) == Some(v))
+            && r.required_env.iter().all(|(k, v)| env.get(k) == Some(v))
             && r.credential_keys
                 .iter()
-                .all(|k| candidate.env.get(k).is_some_and(|v| !v.is_empty()))
-            && !candidate.command.iter().any(|a| {
+                .all(|k| env.get(k).is_some_and(|v| !v.is_empty()))
+            && !command.iter().any(|a| {
                 [
                     "--browser-url",
                     "--browserUrl",
